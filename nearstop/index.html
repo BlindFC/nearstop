@@ -1,0 +1,748 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Near Stop</title>
+<meta name="description" content="Finds public transport stops, stations and routes around your current location.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+/* Layout: one narrow column, a status bar on top, mode filters, then stop cards sorted by walking distance. */
+:root{
+  --bg:#f3f5f4; --surface:#ffffff; --fg:#14201c; --muted:#5b6b65; --line:#d9e0dd;
+  --accent:#0b6e4f; --accent-fg:#ffffff;
+  --bus:#c2410c; --tram:#7c3aed; --metro:#0369a1; --train:#be123c; --ferry:#0f766e;
+  --ok:#15803d; --warn:#b45309;
+  --font-display:"Space Grotesk",system-ui,sans-serif;
+  --font-body:"Inter",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#0e1513; --surface:#17211e; --fg:#e6efeb; --muted:#93a59d; --line:#2a3834;
+    --accent:#3ecf9b; --accent-fg:#06231a;
+    --bus:#fb923c; --tram:#a78bfa; --metro:#38bdf8; --train:#fb7185; --ferry:#2dd4bf;
+    --ok:#4ade80; --warn:#fbbf24; color-scheme:dark;
+  }
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{
+  background:var(--bg); color:var(--fg); font-family:var(--font-body); font-size:15px; line-height:1.5;
+  padding-block:20px 48px;
+  padding-left:max(16px,env(safe-area-inset-left,0px));
+  padding-right:max(16px,env(safe-area-inset-right,0px));
+}
+main{max-width:720px;margin:0 auto;display:flex;flex-direction:column;gap:16px}
+h1{font-family:var(--font-display);font-size:1.9rem;line-height:1.1;margin:0;letter-spacing:-.01em}
+.sub{color:var(--muted);margin:4px 0 0}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.btn{background:var(--accent);color:var(--accent-fg);border:0;border-radius:8px;padding:10px 16px;font-weight:600}
+.btn.ghost{background:transparent;color:var(--fg);border:1px solid var(--line)}
+.btn:disabled{opacity:.55;cursor:default}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.row > *{min-width:0}
+input[type=text],input[type=password],select{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 11px;min-width:0}
+input[type=text]{flex:1 1 200px}
+.status{display:flex;gap:10px;align-items:center;flex-wrap:wrap;color:var(--muted)}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--muted);flex:none}
+.dot.live{background:var(--ok);box-shadow:0 0 0 4px color-mix(in srgb,var(--ok) 25%,transparent)}
+.dot.err{background:var(--warn)}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:5px 12px;font-size:.88rem}
+.chip[aria-pressed=true]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.summary{font-family:var(--font-display);font-size:1.15rem}
+ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
+.stop{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:grid;grid-template-columns:auto 1fr auto;gap:4px 12px;align-items:start}
+.badge{grid-row:1/3;font-family:var(--font-display);font-weight:700;font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;color:#fff;border-radius:6px;padding:4px 7px;min-width:56px;text-align:center}
+.badge.bus{background:var(--bus)} .badge.tram{background:var(--tram)} .badge.subway{background:var(--metro)}
+.badge.train,.badge.light_rail{background:var(--train)} .badge.ferry{background:var(--ferry)} .badge.trolleybus{background:var(--bus)}
+.badge.other{background:var(--muted)}
+.stop h3{margin:0;font-size:1rem;overflow-wrap:anywhere}
+.dist{text-align:right;font-variant-numeric:tabular-nums;font-weight:600;white-space:nowrap}
+.dist small{display:block;color:var(--muted);font-weight:400}
+.meta{grid-column:2/4;color:var(--muted);font-size:.88rem;overflow-wrap:anywhere}
+.routes{grid-column:2/4;display:flex;gap:5px;flex-wrap:wrap}
+.route{border:1px solid var(--line);border-radius:6px;padding:1px 7px;font-size:.82rem;font-weight:600;font-variant-numeric:tabular-nums}
+.live-list{display:flex;flex-direction:column;gap:6px;margin:0}
+.dep{display:flex;gap:10px;justify-content:space-between;border-top:1px solid var(--line);padding-top:6px;font-variant-numeric:tabular-nums}
+.dep:first-child{border-top:0;padding-top:0}
+.dep b{font-family:var(--font-display)}
+.note{color:var(--muted);font-size:.85rem}
+details summary{cursor:pointer;font-weight:600}
+.empty{color:var(--muted);text-align:center;padding:24px 8px}
+.mapwrap{position:relative;border:1px solid var(--line);border-radius:12px;overflow:hidden}
+#map{height:min(55vh,420px);min-height:280px;background:var(--surface);z-index:0}
+.mapbar{position:absolute;right:10px;bottom:22px;z-index:500;display:flex;gap:6px}
+.mapbar .btn{padding:7px 12px;font-size:.85rem;box-shadow:0 1px 4px rgba(0,0,0,.3)}
+.mapnote{position:absolute;top:10px;left:10px;right:10px;z-index:500;background:var(--surface);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:.85rem}
+#fallbackMap{display:block;width:100%;max-height:480px;background:var(--surface);color:var(--muted)}
+.legend{display:flex;gap:6px 14px;flex-wrap:wrap;font-size:.85rem;color:var(--muted)}
+.lg{display:inline-flex;gap:6px;align-items:center}
+.lg i{display:inline-block;width:18px;height:5px;border-radius:3px}
+.sec{border-top:1px solid var(--line);padding-top:12px;display:flex;flex-direction:column;gap:8px}
+.sec h3{margin:0;font-family:var(--font-display);font-size:1rem}
+.veh span{display:block;font-size:20px;line-height:22px;text-align:center;color:var(--accent);text-shadow:0 0 3px #fff,0 0 3px #fff}
+.mapbtn{grid-column:2/4;justify-self:start;background:transparent;border:1px solid var(--line);border-radius:6px;padding:2px 10px;font-size:.82rem}
+.leaflet-popup-content{font-family:var(--font-body);color:#14201c;margin:10px 12px}
+.leaflet-popup-content b{font-family:var(--font-display)}
+@media (prefers-reduced-motion:no-preference){.dot.live{animation:pulse 2s ease-in-out infinite}}
+@keyframes pulse{50%{box-shadow:0 0 0 7px transparent}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Near Stop</h1>
+    <p class="sub">Public transport stops and routes around you, updated as you move.</p>
+  </header>
+
+  <section class="panel" aria-label="Location">
+    <div class="status" role="status" aria-live="polite"><span class="dot" id="dot"></span><span id="statusText">Location is off.</span></div>
+    <div class="row">
+      <button class="btn" id="locate">Use my location</button>
+      <button class="btn ghost" id="follow" aria-pressed="false" hidden>Following: off</button>
+      <label class="row"><span class="note">Search radius</span>
+        <select id="radius" aria-label="Search radius">
+          <option value="400">400 m</option>
+          <option value="800" selected>800 m</option>
+          <option value="1500">1.5 km</option>
+          <option value="3000">3 km</option>
+        </select>
+      </label>
+    </div>
+    <form class="row" id="searchForm">
+      <input type="text" id="place" placeholder="Or type an address, suburb or station" aria-label="Search a place" autocomplete="off">
+      <button class="btn ghost" type="submit">Search</button>
+    </form>
+  </section>
+
+  <section class="mapwrap" id="mapPanel" aria-label="Map of nearby stops" hidden>
+    <div id="map"></div>
+    <svg id="fallbackMap" viewBox="-210 -210 420 420" role="img" aria-label="Plot of nearby stops around you, north at the top" hidden></svg>
+    <div class="mapnote" id="mapNote" hidden>Map tiles are not loading, but the stops are still plotted. If you opened this file from your computer or from a preview, host it on an https website instead.</div>
+    <div class="mapbar"><button class="btn" id="recenter" type="button">Recenter</button></div>
+  </section>
+
+  <section class="panel" id="trainPanel" aria-label="Train tracking">
+    <strong>Trains</strong>
+    <label class="row"><input type="checkbox" id="showRail" checked> <span>Show train lines on the map</span></label>
+    <div class="legend" id="legend" aria-live="polite">Train lines appear here once your location is found.</div>
+
+    <div class="sec">
+      <h3>Live vehicles from an agency feed</h3>
+      <p class="note">Works where the transit agency publishes a GTFS-realtime vehicle positions feed. Search for one near you with a Transitland key (see the section at the bottom), or paste a feed address.</p>
+      <div class="row">
+        <button class="btn ghost" id="findFeeds" type="button">Find feeds near me</button>
+        <select id="feedSel" aria-label="Feeds found nearby" hidden></select>
+      </div>
+      <div class="row">
+        <input type="text" id="feedUrl" placeholder="https://…/vehicle_positions.pb" aria-label="Vehicle positions feed address" autocomplete="off">
+        <button class="btn" id="liveBtn" type="button">Start</button>
+      </div>
+      <div class="note" id="feedMsg" role="status" aria-live="polite"></div>
+    </div>
+
+    <div class="sec">
+      <h3>Riders sharing their train</h3>
+      <p class="note" id="shareOff">This needs the included server. Run <code>node server.js</code> and open the site from it, or host it somewhere that runs Node.</p>
+      <div id="shareBox" hidden>
+        <p class="note">Riders on a train choose its line and share their position. Others see them move on the map. Sharing is optional, anonymous, kept only in the server's memory, and drops off 90 seconds after you stop. Positions are not verified.</p>
+        <div class="row">
+          <select id="shareLine" aria-label="Line you are on"></select>
+          <input type="text" id="shareLineText" placeholder="Or type the line (e.g. LRT-1)" aria-label="Type the line you are on" autocomplete="off" maxlength="40">
+          <button class="btn" id="shareBtn" type="button">Share my train</button>
+        </div>
+        <div class="note" id="shareMsg" role="status" aria-live="polite"></div>
+        <div class="note" id="riderCount" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="results" hidden aria-live="polite">
+    <div class="panel" style="gap:10px">
+      <div class="summary" id="summary"></div>
+      <div class="chips" id="chips" role="group" aria-label="Filter by mode"></div>
+    </div>
+    <ul id="list" style="margin-top:10px"></ul>
+  </section>
+
+  <section class="panel" id="livePanel" hidden>
+    <strong>Live departures</strong>
+    <div class="live-list" id="liveList"></div>
+  </section>
+
+  <div class="empty" id="empty">Allow location access or search for a place to see what is nearby.</div>
+
+  <section class="panel">
+    <details>
+      <summary>Live departure times (optional)</summary>
+      <p class="note">Stops, stations and routes come from OpenStreetMap, which does not hold timetables. For live departures, paste a free Transitland API key. It is saved only in this browser. Coverage depends on whether your city's transit agency publishes a feed.</p>
+      <div class="row">
+        <input type="password" id="tlKey" placeholder="Transitland API key" aria-label="Transitland API key" autocomplete="off" style="flex:1 1 200px">
+        <button class="btn ghost" id="saveKey" type="button">Save key</button>
+      </div>
+      <p class="note">Don't have a key? <a href="https://www.transit.land/plans-pricing/" target="_blank" rel="noopener noreferrer">Get a free Transitland API key</a>.</p>
+    </details>
+  </section>
+  <p class="note">Map data &copy; OpenStreetMap contributors. Walking times assume about 80 m per minute.</p>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/protobufjs/7.2.5/protobuf.min.js"></script>
+<script>
+(function(){
+  "use strict";
+  var $ = function(id){ return document.getElementById(id); };
+  var OVERPASS = ["https://overpass-api.de/api/interpreter","https://overpass.kumi.systems/api/interpreter"];
+  var MODE_LABEL = {bus:"Bus",tram:"Tram",subway:"Metro",train:"Train",light_rail:"Light rail",ferry:"Ferry",trolleybus:"Trolley",other:"Stop"};
+  var state = {pos:null, stops:[], filter:"all", watchId:null, following:false, lastQuery:null, busy:false};
+
+  function store(k,v){ try{ if(v===undefined) return localStorage.getItem(k); localStorage.setItem(k,v);}catch(e){return null;} }
+
+  function setStatus(text, kind){
+    $("statusText").textContent = text;
+    $("dot").className = "dot" + (kind ? " "+kind : "");
+  }
+
+  function haversine(a,b,c,d){
+    var R=6371000, t=Math.PI/180, dLat=(c-a)*t, dLon=(d-b)*t;
+    var x=Math.sin(dLat/2)*Math.sin(dLat/2)+Math.cos(a*t)*Math.cos(c*t)*Math.sin(dLon/2)*Math.sin(dLon/2);
+    return 2*R*Math.asin(Math.sqrt(x));
+  }
+  function fmtDist(m){ return m<1000 ? Math.round(m/10)*10+" m" : (m/1000).toFixed(1)+" km"; }
+  function walkMin(m){ return Math.max(1,Math.round(m/80)); }
+
+  /* Map (Leaflet). Everything from OpenStreetMap is added through DOM nodes, never as markup. */
+  var map=null, stopLayer=null, userDot=null, userRing=null, radiusRing=null, stopMarkers={};
+  function modeColor(m){
+    var v={bus:"--bus",trolleybus:"--bus",tram:"--tram",subway:"--metro",train:"--train",light_rail:"--train",ferry:"--ferry"}[m]||"--muted";
+    return getComputedStyle(document.documentElement).getPropertyValue(v).trim()||"#555";
+  }
+  function ensureMap(){
+    if(map) return map;
+    if(typeof L==="undefined") return null;
+    $("mapPanel").hidden=false;
+    map=L.map("map").setView([0,0],2);
+    /* Keyless tiles: OpenStreetMap first, Esri street map if OpenStreetMap's tiles fail to load. */
+    var ok=false, errs=0, switched=false, tiles;
+    function useTiles(layer){
+      tiles=layer.addTo(map);
+      tiles.on("tileload",function(){ ok=true; $("mapNote").hidden=true; });
+      tiles.on("tileerror",function(){
+        errs++;
+        if(ok || errs<4) return;
+        if(!switched){
+          switched=true; errs=0; map.removeLayer(tiles);
+          useTiles(L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",{maxZoom:19,attribution:"Tiles &copy; Esri"}));
+        } else { $("mapNote").hidden=false; }
+      });
+    }
+    useTiles(L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:"&copy; <a href=\"https://www.openstreetmap.org/copyright\">OpenStreetMap</a> contributors"}));
+    railLayer=L.layerGroup().addTo(map);
+    stopLayer=L.layerGroup().addTo(map);
+    vehLayer=L.layerGroup().addTo(map);
+    riderLayer=L.layerGroup().addTo(map);
+    return map;
+  }
+  /* Plain SVG plot used when the map library cannot load: you at the centre, north up. */
+  function drawFallback(shown){
+    var svg=$("fallbackMap"), NS="http://www.w3.org/2000/svg";
+    $("mapPanel").hidden=false; $("map").style.display="none"; svg.hidden=false; $("recenter").hidden=true;
+    svg.textContent="";
+    var R=parseInt($("radius").value,10), k=190/R, lat0=state.pos.lat, lon0=state.pos.lon, cosl=Math.cos(lat0*Math.PI/180);
+    function el(n,a){ var e=document.createElementNS(NS,n); for(var x in a) e.setAttribute(x,a[x]); svg.appendChild(e); return e; }
+    el("circle",{cx:0,cy:0,r:190,fill:"none",stroke:"currentColor","stroke-dasharray":"4 6","stroke-width":1});
+    el("circle",{cx:0,cy:0,r:95,fill:"none",stroke:"currentColor","stroke-opacity":".4","stroke-width":1});
+    var n=el("text",{x:0,y:-196,"text-anchor":"middle","font-size":12,fill:"currentColor"}); n.textContent="N";
+    var sc=el("text",{x:0,y:206,"text-anchor":"middle","font-size":11,fill:"currentColor"}); sc.textContent="Outer ring "+fmtDist(R);
+    shown.forEach(function(s){
+      var x=(s.lon-lon0)*cosl*111320*k, y=-(s.lat-lat0)*110540*k;
+      var c=el("circle",{cx:x.toFixed(1),cy:y.toFixed(1),r:6,fill:modeColor(s.mode),stroke:"#fff","stroke-width":2});
+      var t=document.createElementNS(NS,"title"); t.textContent=(s.name||MODE_LABEL[s.mode])+" · "+fmtDist(s.dist); c.appendChild(t);
+    });
+    el("circle",{cx:0,cy:0,r:8,fill:getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()||"#0b6e4f",stroke:"#fff","stroke-width":3});
+  }
+  function updateUser(lat,lon,acc){
+    if(!ensureMap()) return;
+    var ll=[lat,lon], col=getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()||"#0b6e4f";
+    if(!userDot){
+      userRing=L.circle(ll,{radius:acc||0,color:col,weight:1,fillOpacity:.12,interactive:false}).addTo(map);
+      userDot=L.circleMarker(ll,{radius:9,color:"#fff",weight:3,fillColor:col,fillOpacity:1}).addTo(map);
+      userDot.bindTooltip("You are here");
+    } else { userDot.setLatLng(ll); userRing.setLatLng(ll); }
+    userRing.setRadius(acc||0);
+  }
+  function showOnMap(s){
+    if(!map) return;
+    map.setView([s.lat,s.lon],17);
+    var mk=stopMarkers[s.id]; if(mk) mk.openPopup();
+    $("mapPanel").scrollIntoView({behavior:"smooth",block:"center"});
+  }
+  function drawMap(shown, fit){
+    if(!state.pos) return;
+    if(!ensureMap()){ drawFallback(shown); return; }
+    map.invalidateSize();
+    updateUser(state.pos.lat,state.pos.lon,state.acc);
+    stopLayer.clearLayers(); stopMarkers={};
+    shown.forEach(function(s){
+      var mk=L.circleMarker([s.lat,s.lon],{radius:7,color:"#fff",weight:2,fillColor:modeColor(s.mode),fillOpacity:1});
+      var box=document.createElement("div");
+      var b=document.createElement("b"); b.textContent=s.name||("Unnamed "+MODE_LABEL[s.mode].toLowerCase()+" stop"); box.appendChild(b);
+      var l2=document.createElement("div"); l2.textContent=MODE_LABEL[s.mode]+" · "+fmtDist(s.dist)+" · "+walkMin(s.dist)+" min walk"; box.appendChild(l2);
+      if(s.routes.length){ var l3=document.createElement("div"); l3.textContent="Routes: "+s.routes.slice(0,10).map(function(r){return r.ref;}).join(", "); box.appendChild(l3); }
+      mk.bindPopup(box); mk.addTo(stopLayer); stopMarkers[s.id]=mk;
+    });
+    if(radiusRing) map.removeLayer(radiusRing);
+    radiusRing=L.circle([state.pos.lat,state.pos.lon],{radius:parseInt($("radius").value,10),color:getComputedStyle(document.documentElement).getPropertyValue("--muted").trim()||"#777",weight:1,dashArray:"4 6",fill:false,interactive:false}).addTo(map);
+    if(fit) map.fitBounds(radiusRing.getBounds(),{padding:[12,12]});
+  }
+
+  /* ---------- Trains: rail lines, live agency feed, rider sharing ---------- */
+  var railLayer=null, vehLayer=null, riderLayer=null, railRoutes=[];
+  var serverOk=false, share={id:null,watch:null,last:0,line:"",h:null,wake:null};
+  var vehTimer=null, riderTimer=null, PB=null;
+  /* Only the GTFS-realtime fields used here; field numbers follow the official schema. */
+  var PB_SCHEMA='syntax="proto2";message FeedMessage{repeated FeedEntity entity=2;}'+
+    'message FeedEntity{optional string id=1;optional VehiclePosition vehicle=4;}'+
+    'message VehiclePosition{optional TripDescriptor trip=1;optional Position position=2;optional uint64 timestamp=5;optional VehicleDescriptor vehicle=8;}'+
+    'message Position{optional float latitude=1;optional float longitude=2;optional float bearing=3;}'+
+    'message TripDescriptor{optional string trip_id=1;optional string route_id=5;}'+
+    'message VehicleDescriptor{optional string id=1;optional string label=2;}';
+
+  function f5(x){ return x.toFixed(5); }
+  function lineColor(c,mode){
+    if(typeof c==="string" && (/^#[0-9a-f]{3,8}$/i.test(c) || /^[a-z]{3,20}$/i.test(c))) return c;
+    return modeColor(mode);
+  }
+
+  function loadRail(lat,lon){
+    if(!$("showRail").checked || !ensureMap()) return;
+    var r=parseInt($("radius").value,10)*1.5, dLat=r/110540, dLon=r/(111320*Math.cos(lat*Math.PI/180));
+    var b=[lat-dLat,lon-dLon,lat+dLat,lon+dLon].map(f5).join(",");
+    var lg=$("legend"); lg.textContent="Loading train lines…";
+    /* Two light requests: the track geometry first, then line names and colours. */
+    var wayQ="[out:json][timeout:25];way("+b+")[railway~\"^(rail|light_rail|subway|tram|monorail)$\"][!service];out geom;";
+    var relQ="[out:json][timeout:25];rel("+b+")[type=route][route~\"^(train|subway|light_rail|tram|monorail)$\"];out body;";
+    function retry(q){
+      return overpass(q).catch(function(){
+        return new Promise(function(res){ setTimeout(res,2500); }).then(function(){ return overpass(q); });
+      });
+    }
+    var lines={};
+    retry(wayQ).then(function(data){
+      railLayer.clearLayers(); railRoutes=[];
+      (data.elements||[]).forEach(function(w){
+        if(w.type!=="way"||!w.geometry||w.geometry.length<2) return;
+        var t=w.tags||{};
+        var kind=t.railway==="subway"?"subway":t.railway==="tram"?"tram":t.railway==="light_rail"?"light_rail":"train";
+        var pl=L.polyline(w.geometry.map(function(g){return [g.lat,g.lon];}),{color:modeColor(kind),weight:4,opacity:.85});
+        pl.bindTooltip(t.name||MODE_LABEL[kind]||"Rail line"); pl.addTo(railLayer); lines[w.id]=pl;
+      });
+      if(!Object.keys(lines).length){ renderLegend(); return; }
+      lg.textContent="Train lines drawn. Loading line names…";
+      return retry(relQ).then(function(rd){
+        var seenRoute={};
+        (rd.elements||[]).forEach(function(rel){
+          if(rel.type!=="relation") return;
+          var t=rel.tags||{}, col=lineColor(t.colour,t.route), label=t.ref||t.name||"Rail line";
+          var key=label+"|"+t.route;
+          if(!seenRoute[key]){ seenRoute[key]=1; railRoutes.push({label:label,color:col}); }
+          (rel.members||[]).forEach(function(m){
+            var pl=m.type==="way" ? lines[m.ref] : null;
+            if(!pl) return;
+            pl.setStyle({color:col});
+            pl.setTooltipContent(label+(t.name&&t.name!==label?" · "+t.name:""));
+          });
+        });
+        if(railRoutes.length) renderLegend(); else lg.textContent="Train lines drawn. The map data has no line names here.";
+      }).catch(function(){ lg.textContent="Train lines drawn. Line names could not be loaded."; });
+    }).catch(function(e){
+      lg.textContent="Could not load train lines ("+((e&&e.message)||"network error")+"). The free map data servers are sometimes busy. Untick and tick the box to try again.";
+    });
+  }
+  function renderLegend(){
+    var lg=$("legend"); lg.textContent="";
+    var sel=$("shareLine"), cur=sel.value; sel.textContent="";
+    if(!railRoutes.length){ lg.textContent="No train lines found within the search area."; }
+    railRoutes.slice(0,16).forEach(function(r){
+      var c=document.createElement("span"); c.className="lg";
+      var sw=document.createElement("i"); sw.style.background=r.color; c.appendChild(sw);
+      c.appendChild(document.createTextNode(r.label)); lg.appendChild(c);
+    });
+    var seen={};
+    railRoutes.forEach(function(r){
+      if(seen[r.label]) return; seen[r.label]=1;
+      var o=document.createElement("option"); o.value=r.label; o.textContent=r.label; sel.appendChild(o);
+    });
+    var other=document.createElement("option"); other.value=""; other.textContent="Other (type below)"; sel.appendChild(other);
+    if(cur) sel.value=cur;
+  }
+
+  /* Live feed */
+  function getBytes(url){
+    function viaRelay(){
+      if(!serverOk) return Promise.reject(new Error("no relay"));
+      return fetch("/api/rt?url="+encodeURIComponent(url)).then(function(r){ if(!r.ok) throw new Error(r.status); return r.arrayBuffer(); });
+    }
+    return fetch(url,{cache:"no-store"}).then(function(r){ if(!r.ok) throw new Error(r.status); return r.arrayBuffer(); }).catch(viaRelay);
+  }
+  function feedMsg(t){ $("feedMsg").textContent=t; }
+  function findFeeds(){
+    var key=store("tlKey");
+    if(!key){ feedMsg("Add a Transitland API key in the section at the bottom to search for feeds, or paste a feed address."); return; }
+    if(!state.pos){ feedMsg("Find your location first."); return; }
+    var p=state.pos, d=0.15, bb=[p.lon-d,p.lat-d,p.lon+d,p.lat+d].map(f5).join(",");
+    feedMsg("Searching for live feeds…");
+    fetch("https://transit.land/api/v2/rest/feeds?bbox="+bb+"&limit=40&apikey="+encodeURIComponent(key))
+      .then(function(r){ if(!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function(j){
+        var list=(j.feeds||[]).filter(function(f){ return f.urls && f.urls.realtime_vehicle_positions; });
+        var sel=$("feedSel"); sel.textContent="";
+        list.forEach(function(f){ var o=document.createElement("option"); o.value=f.urls.realtime_vehicle_positions; o.textContent=f.onestop_id||f.name||"feed"; sel.appendChild(o); });
+        sel.hidden=!list.length;
+        feedMsg(list.length ? list.length+" live feed"+(list.length===1?"":"s")+" found near here. Pick one and press Start."
+                            : "No public live vehicle feed found near here, so trains in this area can't be tracked from an agency feed. Rider sharing below can still work.");
+      })
+      .catch(function(){ feedMsg("Feed search failed. Check your API key and connection."); });
+  }
+  function startLive(){
+    if(vehTimer){ stopLive(); return; }
+    var url=($("feedUrl").value||"").trim() || ($("feedSel").hidden ? "" : $("feedSel").value);
+    if(!/^https?:\/\//i.test(url)){ feedMsg("Enter a feed address that starts with https://"); return; }
+    if(typeof protobuf==="undefined"){ feedMsg("The feed decoder did not load. Check your connection and reload."); return; }
+    if(!state.pos){ feedMsg("Find your location first."); return; }
+    try{ if(!PB) PB=protobuf.parse(PB_SCHEMA).root.lookupType("FeedMessage"); }catch(e){ feedMsg("Could not prepare the feed decoder."); return; }
+    store("feedUrl",url); $("liveBtn").textContent="Stop"; feedMsg("Connecting…");
+    pollVeh(url); vehTimer=setInterval(function(){ pollVeh(url); },15000);
+  }
+  function stopLive(){
+    clearInterval(vehTimer); vehTimer=null; $("liveBtn").textContent="Start";
+    if(vehLayer) vehLayer.clearLayers(); feedMsg("Live feed stopped.");
+  }
+  function pollVeh(url){
+    getBytes(url).then(function(buf){
+      var msg=PB.toObject(PB.decode(new Uint8Array(buf)),{longs:Number});
+      if(!ensureMap()) return;
+      vehLayer.clearLayers();
+      var n=0;
+      (msg.entity||[]).forEach(function(e){
+        var v=e.vehicle, p=v&&v.position;
+        if(!p||typeof p.latitude!=="number"||typeof p.longitude!=="number") return;
+        if(state.pos && haversine(state.pos.lat,state.pos.lon,p.latitude,p.longitude)>20000) return;
+        n++;
+        var brg=Number(p.bearing)||0;
+        var icon=L.divIcon({className:"veh",html:"<span style=\"transform:rotate("+brg+"deg)\">&#9650;</span>",iconSize:[22,22],iconAnchor:[11,11]});
+        var mk=L.marker([p.latitude,p.longitude],{icon:icon});
+        var tip=((v.vehicle&&(v.vehicle.label||v.vehicle.id))||"Vehicle")+((v.trip&&v.trip.routeId)?" · route "+v.trip.routeId:"");
+        mk.bindTooltip(tip); mk.addTo(vehLayer);
+      });
+      feedMsg(n+" vehicle"+(n===1?"":"s")+" within 20 km · updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
+    }).catch(function(){
+      feedMsg(serverOk ? "Could not read this feed. Check the address." : "Could not read this feed. Many feeds block browsers: run node server.js and open the site from it to relay them.");
+    });
+  }
+
+  /* Rider sharing (needs server.js) */
+  function randId(){ var a=new Uint8Array(16); crypto.getRandomValues(a); return Array.prototype.map.call(a,function(b){return ("0"+b.toString(16)).slice(-2);}).join(""); }
+  function shareMsg(t){ $("shareMsg").textContent=t; }
+  function postJson(url,obj,keep){ return fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(obj),keepalive:!!keep}); }
+  function startShare(){
+    if(share.watch!==null){ stopShare(); return; }
+    if(!serverOk) return;
+    if(!("geolocation" in navigator)){ shareMsg("This browser cannot share location."); return; }
+    var line=($("shareLineText").value||$("shareLine").value||"").trim().slice(0,40);
+    if(!line){ shareMsg("Pick or type the line you are on."); return; }
+    share.line=line; share.id=randId(); share.last=0; share.h=null;
+    share.watch=navigator.geolocation.watchPosition(sendShare,function(){ shareMsg("Could not read your location. Sharing stopped."); stopShare(true); },{enableHighAccuracy:true,maximumAge:3000,timeout:20000});
+    try{ if(navigator.wakeLock) navigator.wakeLock.request("screen").then(function(w){ share.wake=w; }).catch(function(){}); }catch(e){}
+    $("shareBtn").textContent="Stop sharing"; shareMsg("Sharing your position as a rider on "+line+". Keep this page open and the screen on.");
+  }
+  function sendShare(p){
+    var now=Date.now(); if(now-share.last<5000) return; share.last=now;
+    postJson("/api/share",{id:share.id,lat:p.coords.latitude,lon:p.coords.longitude,line:share.line})
+      .then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(j){ if(j&&j.h) share.h=j.h; }).catch(function(){});
+  }
+  function stopShare(silent){
+    if(share.watch!==null){ navigator.geolocation.clearWatch(share.watch); share.watch=null; }
+    if(share.id && serverOk) postJson("/api/stop",{id:share.id},true).catch(function(){});
+    try{ if(share.wake){ share.wake.release(); share.wake=null; } }catch(e){}
+    share.id=null; $("shareBtn").textContent="Share my train"; if(!silent) shareMsg("Sharing stopped.");
+  }
+  window.addEventListener("pagehide",function(){
+    if(share.watch!==null && share.id){ try{ navigator.sendBeacon("/api/stop", new Blob([JSON.stringify({id:share.id})],{type:"application/json"})); }catch(e){} }
+  });
+  function pollRiders(){
+    if(!serverOk||!state.pos||!ensureMap()) return;
+    var p=state.pos, d=0.2, bb=[p.lon-d,p.lat-d,p.lon+d,p.lat+d].map(f5).join(",");
+    fetch("/api/riders?bbox="+bb).then(function(r){ return r.ok ? r.json() : null; }).then(function(j){
+      if(!j) return;
+      riderLayer.clearLayers(); var n=0;
+      (j.riders||[]).forEach(function(r){
+        if(r.h===share.h) return;
+        n++;
+        var mk=L.circleMarker([r.lat,r.lon],{radius:8,color:"#fff",weight:2,fillColor:getComputedStyle(document.documentElement).getPropertyValue("--train").trim()||"#be123c",fillOpacity:1});
+        mk.bindTooltip("Rider on "+r.line+" · "+r.age+" s ago"); mk.addTo(riderLayer);
+      });
+      $("riderCount").textContent = n ? n+" other rider"+(n===1?"":"s")+" sharing nearby." : "No other riders are sharing nearby right now.";
+    }).catch(function(){});
+  }
+
+  function overpass(query, i){
+    i = i||0;
+    return fetch(OVERPASS[i], {method:"POST", body:"data="+encodeURIComponent(query), headers:{"Content-Type":"application/x-www-form-urlencoded"}})
+      .then(function(r){ if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
+      .catch(function(err){ if(i+1<OVERPASS.length) return overpass(query,i+1); throw err; });
+  }
+
+  function modeOf(tags, routeModes){
+    if(tags.railway==="tram_stop") return "tram";
+    if(tags.railway==="station"||tags.railway==="halt"){ return (tags.station==="subway"||tags.subway==="yes") ? "subway" : (tags.light_rail==="yes"?"light_rail":"train"); }
+    if(tags.amenity==="ferry_terminal") return "ferry";
+    if(tags.highway==="bus_stop") return "bus";
+    if(routeModes.length) return routeModes[0];
+    if(tags.tram==="yes") return "tram";
+    if(tags.train==="yes") return "train";
+    if(tags.subway==="yes") return "subway";
+    if(tags.ferry==="yes") return "ferry";
+    if(tags.bus==="yes") return "bus";
+    return "other";
+  }
+
+  function fetchNearby(lat, lon){
+    var r = parseInt($("radius").value,10);
+    var q = "[out:json][timeout:25];(" +
+      "node(around:"+r+","+lat+","+lon+")[highway=bus_stop];" +
+      "node(around:"+r+","+lat+","+lon+")[railway~\"^(station|tram_stop|halt)$\"];" +
+      "node(around:"+r+","+lat+","+lon+")[public_transport=platform];" +
+      "node(around:"+r+","+lat+","+lon+")[amenity=ferry_terminal];" +
+      ")->.s;.s out body;rel(bn.s)[type=route][route~\"^(bus|tram|subway|train|light_rail|ferry|trolleybus)$\"];out body;";
+    return overpass(q).then(function(data){
+      var nodes=[], rels=[];
+      (data.elements||[]).forEach(function(e){ if(e.type==="node") nodes.push(e); else if(e.type==="relation") rels.push(e); });
+      var byNode = {};
+      rels.forEach(function(rel){
+        (rel.members||[]).forEach(function(m){
+          if(m.type==="node"){ (byNode[m.ref]=byNode[m.ref]||[]).push(rel); }
+        });
+      });
+      var stops = nodes.map(function(n){
+        var t = n.tags||{};
+        var rr = byNode[n.id]||[];
+        var seen = {}, routes = [], modes = [];
+        rr.forEach(function(rel){
+          var rt = rel.tags||{}, key=(rt.route||"")+"|"+(rt.ref||rt.name||"");
+          if(seen[key]) return; seen[key]=1;
+          routes.push({ref: rt.ref||rt.name||"?", mode: rt.route, to: rt.to||""});
+          if(modes.indexOf(rt.route)<0) modes.push(rt.route);
+        });
+        return {
+          id:n.id, name:t.name||t["name:en"]||"", lat:n.lat, lon:n.lon,
+          dist: haversine(lat,lon,n.lat,n.lon),
+          mode: modeOf(t,modes), routes:routes,
+          hours:t.opening_hours||"", shelter:t.shelter==="yes", bench:t.bench==="yes", ref:t.ref||t.local_ref||""
+        };
+      });
+      /* Merge platforms of the same station or stop name and mode. */
+      var merged = {};
+      stops.forEach(function(s){
+        var key = (s.name? s.name.toLowerCase() : "#"+s.id)+"|"+s.mode;
+        var m = merged[key];
+        if(!m){ merged[key]=s; return; }
+        if(s.dist<m.dist){ var keep=m.routes; Object.assign(m,s); m.routes=keep; }
+        s.routes.forEach(function(r){
+          if(!m.routes.some(function(x){return x.ref===r.ref && x.mode===r.mode;})) m.routes.push(r);
+        });
+      });
+      return Object.keys(merged).map(function(k){return merged[k];}).sort(function(a,b){return a.dist-b.dist;});
+    });
+  }
+
+  function render(fit){
+    var modes = {};
+    state.stops.forEach(function(s){ modes[s.mode]=(modes[s.mode]||0)+1; });
+    var chips = $("chips"); chips.textContent="";
+    function addChip(key,label){
+      var b=document.createElement("button"); b.type="button"; b.className="chip";
+      b.setAttribute("aria-pressed", state.filter===key ? "true":"false"); b.textContent=label;
+      b.addEventListener("click",function(){ state.filter=key; render(); });
+      chips.appendChild(b);
+    }
+    addChip("all","All ("+state.stops.length+")");
+    Object.keys(modes).forEach(function(m){ addChip(m, MODE_LABEL[m]+" ("+modes[m]+")"); });
+
+    var shown = state.stops.filter(function(s){ return state.filter==="all"||s.mode===state.filter; });
+    var sum = $("summary");
+    if(!state.stops.length){
+      sum.textContent = "No stops found within "+fmtDist(parseInt($("radius").value,10))+". Try a larger radius.";
+    } else {
+      var n = state.stops[0];
+      sum.textContent = state.stops.length+" stops nearby. Closest: "+(n.name||MODE_LABEL[n.mode])+", "+walkMin(n.dist)+" min walk.";
+    }
+    var ul = $("list"); ul.textContent="";
+    shown.slice(0,60).forEach(function(s){
+      var li=document.createElement("li"); li.className="stop";
+      var b=document.createElement("span"); b.className="badge "+s.mode; b.textContent=MODE_LABEL[s.mode]; li.appendChild(b);
+      var h=document.createElement("h3"); h.textContent = s.name || ("Unnamed "+MODE_LABEL[s.mode].toLowerCase()+" stop"); li.appendChild(h);
+      var d=document.createElement("div"); d.className="dist"; d.textContent=fmtDist(s.dist);
+      var sm=document.createElement("small"); sm.textContent=walkMin(s.dist)+" min walk"; d.appendChild(sm); li.appendChild(d);
+      var bits=[];
+      if(s.ref) bits.push("Stop "+s.ref);
+      if(s.shelter) bits.push("shelter");
+      if(s.bench) bits.push("bench");
+      if(s.hours) bits.push("hours: "+s.hours);
+      var meta=document.createElement("div"); meta.className="meta";
+      meta.textContent = bits.length ? bits.join(" · ") : (s.routes.length ? "" : "No route information in the map data.");
+      if(meta.textContent) li.appendChild(meta);
+      var mb=document.createElement("button"); mb.type="button"; mb.className="mapbtn"; mb.textContent="Show on map";
+      mb.addEventListener("click",function(){ showOnMap(s); }); li.appendChild(mb);
+      if(s.routes.length){
+        var rw=document.createElement("div"); rw.className="routes";
+        s.routes.slice(0,14).forEach(function(r){
+          var sp=document.createElement("span"); sp.className="route"; sp.textContent=r.ref; if(r.to) sp.title="to "+r.to; rw.appendChild(sp);
+        });
+        if(s.routes.length>14){ var more=document.createElement("span"); more.className="note"; more.textContent="+"+(s.routes.length-14)+" more"; rw.appendChild(more); }
+        li.appendChild(rw);
+      }
+      ul.appendChild(li);
+    });
+    $("results").hidden=false; $("empty").hidden=true;
+    drawMap(shown, fit===true);
+  }
+
+  function update(lat, lon, label){
+    if(state.busy) return;
+    state.busy=true; state.pos={lat:lat,lon:lon};
+    setStatus((label||"Looking for stops near you")+"…","live");
+    fetchNearby(lat,lon).then(function(stops){
+      state.stops=stops; state.lastQuery={lat:lat,lon:lon,t:Date.now()};
+      state.filter="all"; render(true); setTimeout(function(){ loadRail(lat,lon); },800);
+      setStatus((label||"Your location")+" · updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"}), state.following?"live":"");
+      loadLive(lat,lon);
+    }).catch(function(){
+      setStatus("Could not load transit data. Check your connection and try again.","err");
+    }).then(function(){ state.busy=false; });
+  }
+
+  /* Live departures through Transitland (needs a key). Response shapes are read defensively. */
+  function loadLive(lat,lon){
+    var key = store("tlKey");
+    var panel=$("livePanel"), box=$("liveList");
+    if(!key){ panel.hidden=true; return; }
+    var base="https://transit.land/api/v2/rest";
+    fetch(base+"/stops?lat="+lat+"&lon="+lon+"&radius="+Math.min(parseInt($("radius").value,10),1500)+"&limit=5&apikey="+encodeURIComponent(key))
+      .then(function(r){ if(!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function(j){
+        var stops=(j.stops||[]).slice(0,4);
+        return Promise.all(stops.map(function(s){
+          return fetch(base+"/stops/"+encodeURIComponent(s.onestop_id||s.id)+"/departures?next=3600&limit=4&apikey="+encodeURIComponent(key))
+            .then(function(r){ return r.ok ? r.json() : {}; })
+            .then(function(d){ return {name:s.stop_name, deps:(((d.stops||[])[0]||{}).departures)||[]}; })
+            .catch(function(){ return {name:s.stop_name, deps:[]}; });
+        }));
+      })
+      .then(function(groups){
+        box.textContent="";
+        var any=false;
+        groups.forEach(function(g){
+          if(!g.deps.length) return; any=true;
+          var h=document.createElement("div"); h.className="note"; h.textContent=g.name; box.appendChild(h);
+          g.deps.forEach(function(dp){
+            var route=(dp.trip&&dp.trip.route&&(dp.trip.route.route_short_name||dp.trip.route.route_long_name))||"";
+            var head=(dp.trip&&dp.trip.trip_headsign)||"";
+            var dep=dp.departure||{}; var t=dep.estimated||dep.scheduled||dp.departure_time||"";
+            var live=!!dep.estimated;
+            var row=document.createElement("div"); row.className="dep";
+            var l=document.createElement("span"); l.textContent=(route?route+" ":"")+head;
+            var r=document.createElement("b"); r.textContent=String(t).slice(0,5)+(live?" live":" sched.");
+            row.appendChild(l); row.appendChild(r); box.appendChild(row);
+          });
+        });
+        if(!any){ box.textContent="No departures in the next hour from feeds near here."; }
+        panel.hidden=false;
+      })
+      .catch(function(){ box.textContent="Live departures failed to load. Check your API key."; panel.hidden=false; });
+  }
+
+  function onPosition(p){
+    var lat=p.coords.latitude, lon=p.coords.longitude;
+    var moved = state.lastQuery ? haversine(lat,lon,state.lastQuery.lat,state.lastQuery.lon) : Infinity;
+    var age = state.lastQuery ? Date.now()-state.lastQuery.t : Infinity;
+    state.acc = p.coords.accuracy;
+    if(map){
+      updateUser(lat,lon,state.acc);
+      if(state.following && !map.getBounds().contains([lat,lon])) map.panTo([lat,lon]);
+    }
+    if(moved>75 && age>20000 || !state.lastQuery) update(lat,lon,"Your location");
+  }
+  function onGeoError(err){
+    var msg = err.code===1 ? "Location access was blocked. Search for a place below, or allow location in your browser settings."
+            : err.code===2 ? "Your position is unavailable right now. Search for a place below." : "Locating took too long. Try again or search for a place below.";
+    setStatus(msg,"err");
+    $("empty").hidden = !!state.stops.length;
+  }
+
+  function startFollow(on){
+    state.following=on;
+    var f=$("follow"); f.hidden=false; f.setAttribute("aria-pressed",on?"true":"false"); f.textContent="Following: "+(on?"on":"off");
+    if(state.watchId!==null){ navigator.geolocation.clearWatch(state.watchId); state.watchId=null; }
+    if(on){ state.watchId=navigator.geolocation.watchPosition(onPosition,onGeoError,{enableHighAccuracy:true,maximumAge:10000,timeout:20000}); }
+  }
+
+  $("locate").addEventListener("click",function(){
+    if(!("geolocation" in navigator)){ setStatus("This browser cannot share location. Search for a place below.","err"); return; }
+    setStatus("Waiting for your location…","live");
+    state.lastQuery=null;
+    navigator.geolocation.getCurrentPosition(function(p){ onPosition(p); startFollow(true); }, onGeoError, {enableHighAccuracy:true,timeout:15000,maximumAge:0});
+  });
+  $("follow").addEventListener("click",function(){ startFollow(!state.following); });
+  $("radius").addEventListener("change",function(){ if(state.pos){ state.lastQuery=null; update(state.pos.lat,state.pos.lon,"Your location"); } });
+
+  $("searchForm").addEventListener("submit",function(e){
+    e.preventDefault();
+    var q=$("place").value.trim(); if(!q) return;
+    startFollow(false); $("follow").hidden=true; state.acc=null;
+    setStatus("Searching for “"+q+"”…","live");
+    fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&q="+encodeURIComponent(q))
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        if(!j.length){ setStatus("No place found for “"+q+"”.","err"); return; }
+        var name=j[0].display_name.split(",").slice(0,2).join(",");
+        update(parseFloat(j[0].lat),parseFloat(j[0].lon),name);
+      })
+      .catch(function(){ setStatus("Place search failed. Check your connection.","err"); });
+  });
+
+  $("recenter").addEventListener("click",function(){
+    if(!map||!state.pos) return;
+    if(radiusRing) map.fitBounds(radiusRing.getBounds(),{padding:[12,12]}); else map.setView([state.pos.lat,state.pos.lon],16);
+  });
+
+  $("showRail").addEventListener("change",function(){
+    if($("showRail").checked){ if(state.pos) loadRail(state.pos.lat,state.pos.lon); }
+    else { if(railLayer) railLayer.clearLayers(); $("legend").textContent="Train lines are hidden."; }
+  });
+  $("findFeeds").addEventListener("click",findFeeds);
+  $("liveBtn").addEventListener("click",startLive);
+  $("shareBtn").addEventListener("click",startShare);
+  $("feedUrl").value = store("feedUrl")||"";
+  fetch("/api/health").then(function(r){ return r.ok ? r.json() : null; }).then(function(j){
+    serverOk=!!(j&&j.ok);
+    $("shareBox").hidden=!serverOk; $("shareOff").hidden=serverOk;
+    if(serverOk){ pollRiders(); riderTimer=setInterval(pollRiders,5000); }
+  }).catch(function(){ serverOk=false; });
+
+  $("tlKey").value = store("tlKey")||"";
+  $("saveKey").addEventListener("click",function(){
+    store("tlKey",$("tlKey").value.trim());
+    if(state.pos) loadLive(state.pos.lat,state.pos.lon);
+  });
+})();
+</script>
+</body>
+</html>
